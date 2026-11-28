@@ -1,1 +1,2020 @@
+--// JN Hub (devil theme): 5s loading screen -> animated GUI with sections, Fly + 5 features, open/close button
+--// Client-side script (LocalScript / executor). Use only in places where scripts are permitted.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local parent = player:WaitForChild("PlayerGui")
+pcall(function() if gethui then parent = gethui() end end)
+if parent:FindFirstChild("JNHub") then parent.JNHub:Destroy() end
+
+----------------------------------------------------------------------
+-- ACCESS CONTROL: only the owner + people the owner adds can run the hub
+----------------------------------------------------------------------
+local HttpService = game:GetService("HttpService")
+local OWNER = "khaloudii12"
+local ALLOW_FILE = "JNHub_allowed.json" -- saved by your executor next to its workspace
+local ALLOW_URL = ""                     -- optional: raw link to a hosted copy of the list (see Admin tab > Copy list)
+local allowedList = {}                   -- {{name = "...", id = 123}, ...}
+
+local function allowedHas(id)
+	for _, u in ipairs(allowedList) do if u.id == id then return true end end
+	return false
+end
+local function saveAllowed()
+	pcall(function() writefile(ALLOW_FILE, HttpService:JSONEncode(allowedList)) end)
+end
+local function mergeList(raw)
+	local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not ok or type(data) ~= "table" then return end
+	for _, u in ipairs(data) do
+		local id = type(u) == "table" and tonumber(u.id)
+		if id and not allowedHas(id) then allowedList[#allowedList + 1] = {name = tostring(u.name or id), id = id} end
+	end
+end
+pcall(function() if isfile and isfile(ALLOW_FILE) then mergeList(readfile(ALLOW_FILE)) end end)
+if ALLOW_URL ~= "" then pcall(function() mergeList(game:HttpGet(ALLOW_URL)) end) end
+
+local isOwner = player.Name:lower() == OWNER:lower()
+if not isOwner and not allowedHas(player.UserId) then
+	local g = Instance.new("ScreenGui")
+	g.Name = "JNHubDenied"; g.ResetOnSpawn = false; g.Parent = parent
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(0, 260, 0, 44); l.Position = UDim2.new(0.5, -130, 0, 24)
+	l.BackgroundColor3 = Color3.fromRGB(130, 10, 22); l.TextColor3 = Color3.new(1, 1, 1)
+	l.Font = Enum.Font.GothamBold; l.TextSize = 16; l.Text = "JN Hub: access denied"; l.Parent = g
+	Instance.new("UICorner", l).CornerRadius = UDim.new(0, 8)
+	game:GetService("Debris"):AddItem(g, 4)
+	return
+end
+
+local THEME = {
+	bg = Color3.fromRGB(14, 6, 8),
+	panel = Color3.fromRGB(38, 14, 18),
+	accent = Color3.fromRGB(225, 25, 45),
+	text = Color3.fromRGB(255, 232, 226),
+	off = Color3.fromRGB(85, 40, 45),
+}
+
+local SoundService = game:GetService("SoundService")
+local Debris = game:GetService("Debris")
+
+-- Swap any of these with your own "rbxassetid://ID" if you like. {id, volume, speed}
+local SFX = {
+	hover = {"rbxasset://sounds/clickfast.wav", 0.2, 1.5},
+	click = {"rbxasset://sounds/button.wav", 0.5, 1},
+	on    = {"rbxasset://sounds/switch.wav", 0.6, 1.3},
+	off   = {"rbxasset://sounds/switch.wav", 0.6, 0.8},
+	open  = {"rbxasset://sounds/electronicpingshort.wav", 0.6, 0.9},
+	close = {"rbxasset://sounds/snap.mp3", 0.5, 0.8},
+	boot  = {"rbxasset://sounds/impact_explosion_03.mp3", 0.45, 0.7},
+	tick  = {"rbxasset://sounds/clickfast.wav", 0.35, 0.9},
+	ready = {"rbxasset://sounds/victory.wav", 0.5, 0.9},
+}
+local sfxEnabled = true
+local function sfx(name)
+	if not sfxEnabled then return end
+	local d = SFX[name]
+	if not d then return end
+	pcall(function()
+		local snd = Instance.new("Sound")
+		snd.SoundId = d[1]; snd.Volume = d[2]; snd.PlaybackSpeed = d[3]
+		snd.Parent = SoundService
+		snd:Play()
+		Debris:AddItem(snd, 5)
+	end)
+end
+
+local function tween(obj, t, props, style, dir)
+	local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local function corner(o, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = o; return c end
+local function make(class, props, par)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = par
+	if class == "TextButton" then
+		o.MouseEnter:Connect(function() sfx("hover") end)
+		o.MouseButton1Click:Connect(function() if o.Name ~= "Toggle" then sfx("click") end end)
+	end
+	return o
+end
+
+local gui = make("ScreenGui", {Name = "JNHub", ResetOnSpawn = false, IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999}, parent)
+
+----------------------------------------------------------------------
+-- STATE & FEATURES
+----------------------------------------------------------------------
+local state = {fly = false, flySpeed = 60, speed = false, speedVal = 50, jump = false, jumpVal = 100, infJump = false, noclip = false, fullbright = false}
+local conns = {}
+
+local function getHum() local c = player.Character; return c and c:FindFirstChildOfClass("Humanoid") end
+local function getRoot() local c = player.Character; return c and c:FindFirstChild("HumanoidRootPart") end
+
+-- Fly
+local flyBV, flyBG
+local function stopFly()
+	if flyBV then flyBV:Destroy() flyBV = nil end
+	if flyBG then flyBG:Destroy() flyBG = nil end
+	local h = getHum()
+	if h then h.PlatformStand = false end
+end
+local function startFly()
+	stopFly()
+	local root, hum = getRoot(), getHum()
+	if not root or not hum then return end
+	hum.PlatformStand = true
+	flyBV = make("BodyVelocity", {MaxForce = Vector3.new(1e9, 1e9, 1e9), Velocity = Vector3.zero}, root)
+	flyBG = make("BodyGyro", {MaxTorque = Vector3.new(1e9, 1e9, 1e9), P = 1e4, CFrame = root.CFrame}, root)
+end
+
+local controls
+pcall(function() controls = require(player.PlayerScripts:WaitForChild("PlayerModule", 3)):GetControls() end)
+
+conns.fly = RunService.RenderStepped:Connect(function()
+	if not state.fly or not flyBV then return end
+	local cf = camera.CFrame
+	local mv = Vector3.zero
+	if controls then
+		local ok, v = pcall(function() return controls:GetMoveVector() end)
+		if ok then mv = v end
+	end
+	local vel = cf.LookVector * -mv.Z + cf.RightVector * mv.X
+	if UIS:IsKeyDown(Enum.KeyCode.Space) then vel += Vector3.yAxis end
+	if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vel -= Vector3.yAxis end
+	flyBV.Velocity = vel * state.flySpeed
+	flyBG.CFrame = cf
+end)
+
+-- Speed / High jump
+conns.stats = RunService.Heartbeat:Connect(function()
+	local h = getHum()
+	if not h then return end
+	if state.speed then h.WalkSpeed = state.speedVal end
+	if state.jump then h.UseJumpPower = true; h.JumpPower = state.jumpVal end
+end)
+
+-- Infinite jump
+conns.jump = UIS.JumpRequest:Connect(function()
+	if state.infJump then
+		local h = getHum()
+		if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end
+end)
+
+-- Noclip
+conns.noclip = RunService.Stepped:Connect(function()
+	if not state.noclip or not player.Character then return end
+	for _, p in ipairs(player.Character:GetDescendants()) do
+		if p:IsA("BasePart") then p.CanCollide = false end
+	end
+end)
+
+-- Fullbright
+local lightBackup
+local function setFullbright(on)
+	if on then
+		lightBackup = {Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows, Lighting.Ambient}
+		Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.FogEnd = 1e6
+		Lighting.GlobalShadows = false; Lighting.Ambient = Color3.fromRGB(200, 200, 200)
+	elseif lightBackup then
+		Lighting.Brightness, Lighting.ClockTime, Lighting.FogEnd, Lighting.GlobalShadows, Lighting.Ambient = table.unpack(lightBackup)
+	end
+end
+
+-- Reset on respawn
+conns.char = player.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	if state.fly then startFly() end
+end)
+
+----------------------------------------------------------------------
+-- LOADING SCREEN (5 seconds)
+----------------------------------------------------------------------
+local loading = make("CanvasGroup", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, ZIndex = 100}, gui)
+make("UIGradient", {Color = ColorSequence.new(Color3.fromRGB(6, 0, 2), Color3.fromRGB(90, 0, 12)), Rotation = 90}, loading)
+local title = make("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 70), Position = UDim2.new(0, 0, 0.4, -20), BackgroundTransparency = 1,
+	Text = "JN", Font = Enum.Font.GothamBlack, TextSize = 64, TextColor3 = THEME.accent, TextTransparency = 1,
+}, loading)
+local status = make("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 24), Position = UDim2.new(0, 0, 0.4, 55), BackgroundTransparency = 1,
+	Text = "Summoning JN...", Font = Enum.Font.Gotham, TextSize = 16, TextColor3 = Color3.fromRGB(205, 130, 130),
+}, loading)
+local barBG = make("Frame", {Size = UDim2.new(0, 280, 0, 10), AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.4, 95), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, loading)
+corner(barBG, 5)
+local barFill = make("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = THEME.accent, BorderSizePixel = 0}, barBG)
+corner(barFill, 5)
+local pct = make("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 20), Position = UDim2.new(0, 0, 0.4, 112), BackgroundTransparency = 1,
+	Text = "0%", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.text,
+}, loading)
+
+sfx("boot")
+tween(title, 0.6, {TextTransparency = 0})
+tween(barFill, 5, {Size = UDim2.fromScale(1, 1)}, Enum.EasingStyle.Linear)
+
+local messages = {"Summoning JN...", "Stoking the flames...", "Forging powers...", "Opening the gates...", "Almost ready..."}
+task.spawn(function()
+	local start = os.clock()
+	local lastIdx = 0
+	while true do
+		local t = os.clock() - start
+		if t >= 5 then break end
+		pct.Text = math.floor(t / 5 * 100) .. "%"
+		local idx = math.min(#messages, math.floor(t) + 1)
+		if idx ~= lastIdx then lastIdx = idx; sfx("tick") end
+		status.Text = messages[idx]
+		task.wait(0.05)
+	end
+	pct.Text = "100%"
+end)
+
+----------------------------------------------------------------------
+-- MAIN WINDOW
+----------------------------------------------------------------------
+local FULL = UDim2.fromScale(1, 1)
+local window = make("Frame", {
+	Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	BackgroundColor3 = THEME.bg, BorderSizePixel = 0, ClipsDescendants = true, Visible = false,
+}, gui)
+corner(window, 0)
+local winStroke = make("UIStroke", {Color = THEME.accent, Thickness = 2, Transparency = 0.2}, window)
+task.spawn(function()
+	while gui.Parent do
+		tween(winStroke, 1.2, {Transparency = 0.85}, Enum.EasingStyle.Sine)
+		task.wait(1.2)
+		tween(winStroke, 1.2, {Transparency = 0.1}, Enum.EasingStyle.Sine)
+		task.wait(1.2)
+	end
+end)
+
+local topbar = make("Frame", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, window)
+make("TextLabel", {Size = UDim2.new(1, -50, 1, 0), Position = UDim2.new(0, 130, 0, 0), BackgroundTransparency = 1, Text = "JN  😈", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left}, topbar)
+local closeBtn = make("TextButton", {Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, -34, 0, 5), BackgroundColor3 = Color3.fromRGB(130, 10, 22), Text = "X", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false}, topbar)
+corner(closeBtn, 6)
+
+-- Tabs
+local tabBar = make("ScrollingFrame", {Size = UDim2.new(1, -20, 0, 32), Position = UDim2.new(0, 10, 0, 46), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X, AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new()}, window)
+make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8)}, tabBar)
+local pagesHolder = make("Frame", {Size = UDim2.new(1, -20, 1, -92), Position = UDim2.new(0, 10, 0, 84), BackgroundTransparency = 1, ClipsDescendants = true}, window)
+
+local pages, tabButtons, currentPage = {}, {}, nil
+
+local function newPage(name)
+	local btn = make("TextButton", {Size = UDim2.new(0, 120, 1, 0), BackgroundColor3 = THEME.panel, Text = name, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, tabBar)
+	corner(btn, 8)
+	local page = make("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = false,
+	}, pagesHolder)
+	make("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, page)
+	make("UIPadding", {PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 80)}, page)
+	pages[name], tabButtons[name] = page, btn
+
+	btn.MouseButton1Click:Connect(function()
+		if currentPage == page then return end
+		for n, b in pairs(tabButtons) do tween(b, 0.2, {BackgroundColor3 = (n == name) and THEME.accent or THEME.panel}) end
+		if currentPage then currentPage.Visible = false end
+		currentPage = page
+		page.Position = UDim2.new(0, 30, 0, 0)
+		page.Visible = true
+		tween(page, 0.3, {Position = UDim2.new()}, Enum.EasingStyle.Back)
+	end)
+	return page
+end
+
+local function section(page, text)
+	make("TextLabel", {Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.accent, TextXAlignment = Enum.TextXAlignment.Left}, page)
+end
+
+local function toggle(page, name, callback, default)
+	local row = make("TextButton", {Name = "Toggle", Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "", AutoButtonColor = false}, page)
+	corner(row, 8)
+	make("TextLabel", {Size = UDim2.new(1, -70, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1, Text = name, Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left}, row)
+	local pill = make("Frame", {Size = UDim2.new(0, 42, 0, 22), Position = UDim2.new(1, -54, 0.5, -11), BackgroundColor3 = THEME.off, BorderSizePixel = 0}, row)
+	corner(pill, 11)
+	local knob = make("Frame", {Size = UDim2.new(0, 16, 0, 16), Position = UDim2.new(0, 3, 0.5, -8), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0}, pill)
+	corner(knob, 8)
+	local on = default and true or false
+	if on then pill.BackgroundColor3 = THEME.accent; knob.Position = UDim2.new(1, -19, 0.5, -8) end
+	row.MouseButton1Click:Connect(function()
+		on = not on
+		sfx(on and "on" or "off")
+		tween(pill, 0.2, {BackgroundColor3 = on and THEME.accent or THEME.off})
+		tween(knob, 0.25, {Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)}, Enum.EasingStyle.Back)
+		callback(on)
+	end)
+end
+
+local function slider(page, name, min, max, default, callback)
+	local row = make("Frame", {Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, page)
+	corner(row, 8)
+	local lbl = make("TextLabel", {Size = UDim2.new(1, -24, 0, 22), Position = UDim2.new(0, 12, 0, 4), BackgroundTransparency = 1, Text = name .. ": " .. default, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left}, row)
+	local bar = make("TextButton", {Size = UDim2.new(1, -24, 0, 6), Position = UDim2.new(0, 12, 0, 32), BackgroundColor3 = THEME.off, Text = "", AutoButtonColor = false}, row)
+	corner(bar, 3)
+	local fill = make("Frame", {Size = UDim2.new((default - min) / (max - min), 0, 1, 0), BackgroundColor3 = THEME.accent, BorderSizePixel = 0}, bar)
+	corner(fill, 3)
+	local dragging = false
+	local lastV = default
+	local function set(x)
+		local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		local v = math.floor(min + (max - min) * rel + 0.5)
+		tween(fill, 0.08, {Size = UDim2.new(rel, 0, 1, 0)})
+		lbl.Text = name .. ": " .. v
+		if v ~= lastV then lastV = v; sfx("hover") end
+		callback(v)
+	end
+	bar.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; set(i.Position.X)
+		end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then set(i.Position.X) end
+	end)
+	UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end)
+end
+
+-- Section: Movement
+local move = newPage("Movement")
+section(move, "Flight")
+toggle(move, "Fly (Space / Ctrl = up / down)", function(v) state.fly = v; if v then startFly() else stopFly() end end)
+slider(move, "Fly Speed", 20, 200, state.flySpeed, function(v) state.flySpeed = v end)
+section(move, "Speed")
+toggle(move, "Speed Boost", function(v)
+	state.speed = v
+	if not v then local h = getHum(); if h then h.WalkSpeed = 16 end end
+end)
+slider(move, "Walk Speed", 16, 200, state.speedVal, function(v) state.speedVal = v end)
+
+-- Section: Player
+local plr = newPage("Player")
+section(plr, "Jumping")
+toggle(plr, "High Jump", function(v)
+	state.jump = v
+	if not v then local h = getHum(); if h then h.JumpPower = 50 end end
+end)
+slider(plr, "Jump Power", 50, 300, state.jumpVal, function(v) state.jumpVal = v end)
+toggle(plr, "Infinite Jump", function(v) state.infJump = v end)
+section(plr, "Collision")
+toggle(plr, "Noclip", function(v) state.noclip = v end)
+
+-- Section: World
+local world = newPage("World")
+section(world, "Lighting")
+toggle(world, "Fullbright", function(v) state.fullbright = v; setFullbright(v) end)
+section(world, "Interface")
+toggle(world, "UI Sounds", function(v) sfxEnabled = v end, true)
+
+-- Section: Players
+local playersPage = newPage("Players")
+local selected, activeMode, modeConn = nil, nil, nil
+local modeButtons, playerButtons = {}, {}
+
+section(playersPage, "Selected player")
+local selLabel = make("TextLabel", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.panel, Text = "None - pick a player below", Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text}, playersPage)
+corner(selLabel, 8)
+
+section(playersPage, "Actions")
+local actions = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, playersPage)
+make("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 38), CellPadding = UDim2.new(0, 8, 0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, actions)
+
+local function targetChar() return selected and selected.Character end
+local function targetRoot() local c = targetChar(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function targetHum() local c = targetChar(); return c and c:FindFirstChildOfClass("Humanoid") end
+
+local function setModeVisual(name)
+	for n, b in pairs(modeButtons) do
+		tween(b, 0.2, {BackgroundColor3 = (n == name) and THEME.accent or THEME.panel})
+	end
+end
+
+local function stopMode()
+	if modeConn then modeConn:Disconnect() modeConn = nil end
+	activeMode = nil
+	setModeVisual(nil)
+	local h = getHum()
+	if h then h.Sit = false; camera.CameraSubject = h end
+end
+
+local function needTarget()
+	if selected then return false end
+	selLabel.Text = "Pick a player from the list first!"
+	selLabel.TextColor3 = Color3.fromRGB(255, 120, 120)
+	task.delay(1.5, function() if not selected then selLabel.TextColor3 = THEME.text end end)
+	return true
+end
+
+local function startMode(name)
+	if needTarget() then return end
+	local same = (activeMode == name)
+	stopMode()
+	if same then return end
+	activeMode = name
+	setModeVisual(name)
+	modeConn = RunService.Heartbeat:Connect(function()
+		local tRoot, tHum = targetRoot(), targetHum()
+		if not tRoot or not tHum then return end
+		if name == "Spectate" then
+			if camera.CameraSubject ~= tHum then camera.CameraSubject = tHum end
+			return
+		end
+		local root, hum = getRoot(), getHum()
+		if not root or not hum then return end
+		root.AssemblyLinearVelocity = Vector3.zero
+		if name == "Head" then
+			local head = targetChar():FindFirstChild("Head") or tRoot
+			hum.Sit = true
+			root.CFrame = head.CFrame * CFrame.new(0, 1.6, 0)
+		elseif name == "Behind" then
+			root.CFrame = tRoot.CFrame * CFrame.new(0, 0, 2.5)
+		end
+	end)
+end
+
+local function actionButton(text, cb)
+	local b = make("TextButton", {BackgroundColor3 = THEME.panel, Text = text, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, actions)
+	corner(b, 8)
+	b.MouseButton1Click:Connect(cb)
+	return b
+end
+
+-- Ragdoll (turns Motor6D joints into ball sockets). On other players this is LOCAL ONLY: you see it, they don't.
+local ragdolled = setmetatable({}, {__mode = "k"})
+local function ragdoll(char, on)
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if on then
+		if ragdolled[char] then return end
+		local made = {}
+		for _, m in ipairs(char:GetDescendants()) do
+			if m:IsA("Motor6D") and m.Part0 and m.Part1 and m.Name ~= "RootJoint" and m.Name ~= "Root" then
+				local a0 = Instance.new("Attachment"); a0.CFrame = m.C0; a0.Parent = m.Part0
+				local a1 = Instance.new("Attachment"); a1.CFrame = m.C1; a1.Parent = m.Part1
+				local bs = Instance.new("BallSocketConstraint")
+				bs.Attachment0 = a0; bs.Attachment1 = a1
+				bs.LimitsEnabled = true; bs.TwistLimitsEnabled = true
+				bs.Parent = m.Part0
+				m.Enabled = false
+				made[#made + 1] = {m = m, objs = {a0, a1, bs}}
+			end
+		end
+		ragdolled[char] = made
+		if hum then hum.PlatformStand = true; hum:ChangeState(Enum.HumanoidStateType.Physics) end
+	else
+		local made = ragdolled[char]
+		if not made then return end
+		for _, e in ipairs(made) do
+			if e.m then e.m.Enabled = true end
+			for _, o in ipairs(e.objs) do o:Destroy() end
+		end
+		ragdolled[char] = nil
+		if hum then hum.PlatformStand = false; hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
+	end
+end
+
+modeButtons.Spectate = actionButton("Spectate", function() startMode("Spectate") end)
+modeButtons.Head = actionButton("Sit on Head", function() startMode("Head") end)
+modeButtons.Behind = actionButton("Stick Behind", function() startMode("Behind") end)
+actionButton("Teleport To", function()
+	if needTarget() then return end
+	local r, t = getRoot(), targetRoot()
+	if r and t then r.CFrame = t.CFrame * CFrame.new(0, 0, 3) end
+end)
+actionButton("Ragdoll Them (local)", function()
+	if needTarget() then return end
+	local c = targetChar()
+	ragdoll(c, not ragdolled[c])
+end)
+actionButton("Ragdoll Me", function()
+	local c = player.Character
+	ragdoll(c, not ragdolled[c])
+end)
+actionButton("Stop / Reset", stopMode)
+
+section(playersPage, "Players in server")
+local list = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, playersPage)
+make("UIListLayout", {Padding = UDim.new(0, 6)}, list)
+
+local function selectPlayer(p)
+	if selected ~= p then stopMode() end
+	selected = p
+	selLabel.TextColor3 = THEME.text
+	selLabel.Text = "Selected: " .. p.DisplayName .. " (@" .. p.Name .. ")"
+	for pl, b in pairs(playerButtons) do
+		tween(b, 0.2, {BackgroundColor3 = (pl == p) and THEME.accent or THEME.panel})
+	end
+end
+
+local function addPlayer(p)
+	if p == player or playerButtons[p] then return end
+	local b = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "  " .. p.DisplayName .. "  (@" .. p.Name .. ")", Font = Enum.Font.Gotham, TextSize = 14, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false}, list)
+	corner(b, 8)
+	playerButtons[p] = b
+	b.MouseButton1Click:Connect(function() selectPlayer(p) end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do addPlayer(p) end
+conns.added = Players.PlayerAdded:Connect(addPlayer)
+conns.removed = Players.PlayerRemoving:Connect(function(p)
+	if playerButtons[p] then playerButtons[p]:Destroy(); playerButtons[p] = nil end
+	if selected == p then
+		stopMode()
+		selected = nil
+		selLabel.Text = "None - pick a player below"
+	end
+end)
+
+-- Section: ESP
+local espPage = newPage("ESP")
+local esp = {on = false, chams = true, names = true, dist = true, health = true, tracers = false, team = false, rainbow = false, color = Color3.fromRGB(225, 25, 45), maxDist = 1000}
+
+local espLayer = make("Frame", {Name = "ESPLayer", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 0}, gui)
+local espObjects = {}
+
+local function removeESP(p)
+	local o = espObjects[p]
+	if not o then return end
+	o.label:Destroy(); o.line:Destroy()
+	if o.hl then o.hl:Destroy() end
+	espObjects[p] = nil
+end
+
+local function getESP(p)
+	local o = espObjects[p]
+	if o then return o end
+	local label = make("TextLabel", {AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.new(0, 180, 0, 34), BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13, TextStrokeTransparency = 0.3, Visible = false}, espLayer)
+	local line = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), BorderSizePixel = 0, Visible = false}, espLayer)
+	o = {label = label, line = line}
+	espObjects[p] = o
+	return o
+end
+
+local hue = 0
+conns.esp = RunService.RenderStepped:Connect(function(dt)
+	hue = (hue + dt * 0.25) % 1
+	local col = esp.rainbow and Color3.fromHSV(hue, 1, 1) or esp.color
+	local myRoot = getRoot()
+	local vp = camera.ViewportSize
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			local o = espObjects[p]
+			local char = p.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local visible = esp.on and root ~= nil and hum ~= nil and hum.Health > 0
+			local dist = 0
+			if visible and myRoot then
+				dist = (root.Position - myRoot.Position).Magnitude
+				if dist > esp.maxDist then visible = false end
+			end
+			if visible and esp.team and p.Team ~= nil and p.Team == player.Team then visible = false end
+
+			if not visible then
+				if o then
+					o.label.Visible = false; o.line.Visible = false
+					if o.hl then o.hl.Enabled = false end
+				end
+			else
+				o = getESP(p)
+				-- Chams (glow through walls)
+				if esp.chams then
+					if not o.hl or o.hl.Parent ~= char then
+						if o.hl then o.hl:Destroy() end
+						o.hl = make("Highlight", {DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, FillTransparency = 0.6, OutlineTransparency = 0}, char)
+					end
+					o.hl.Enabled = true; o.hl.FillColor = col; o.hl.OutlineColor = col
+				elseif o.hl then
+					o.hl.Enabled = false
+				end
+
+				-- Name / health / distance tag
+				local tagPos, onScreen = camera:WorldToViewportPoint(root.Position + Vector3.new(0, 3.2, 0))
+				local text = ""
+				if esp.names then text = p.DisplayName end
+				if esp.health then text = text .. "  [" .. math.floor(hum.Health) .. " HP]" end
+				if esp.dist then text = text .. "\n" .. math.floor(dist) .. " studs" end
+				o.label.Visible = onScreen and text ~= ""
+				o.label.Text = text
+				o.label.TextColor3 = col
+				o.label.Position = UDim2.fromOffset(tagPos.X, tagPos.Y)
+
+				-- Tracer from bottom-center of the screen
+				local rp, rOn = camera:WorldToViewportPoint(root.Position)
+				if esp.tracers and rOn then
+					local from = Vector2.new(vp.X / 2, vp.Y)
+					local to = Vector2.new(rp.X, rp.Y)
+					local d = to - from
+					o.line.Visible = true
+					o.line.BackgroundColor3 = col
+					o.line.Size = UDim2.fromOffset(d.Magnitude, 2)
+					o.line.Position = UDim2.fromOffset((from.X + to.X) / 2, (from.Y + to.Y) / 2)
+					o.line.Rotation = math.deg(math.atan2(d.Y, d.X))
+				else
+					o.line.Visible = false
+				end
+			end
+		end
+	end
+end)
+conns.espRemoved = Players.PlayerRemoving:Connect(removeESP)
+
+local function colorRow(page, colors)
+	local row = make("Frame", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, page)
+	corner(row, 8)
+	make("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 12), VerticalAlignment = Enum.VerticalAlignment.Center}, row)
+	make("UIPadding", {PaddingLeft = UDim.new(0, 14)}, row)
+	local swatches = {}
+	for _, c in ipairs(colors) do
+		local b = make("TextButton", {Size = UDim2.new(0, 30, 0, 30), BackgroundColor3 = c, Text = "", AutoButtonColor = false}, row)
+		corner(b, 15)
+		local st = make("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = (c == esp.color) and 3 or 0}, b)
+		swatches[#swatches + 1] = {st = st, c = c}
+		b.MouseButton1Click:Connect(function()
+			esp.color = c
+			for _, sw in ipairs(swatches) do
+				tween(sw.st, 0.2, {Thickness = (sw.c == c) and 3 or 0})
+			end
+			tween(b, 0.15, {Size = UDim2.new(0, 36, 0, 36)}, Enum.EasingStyle.Back)
+			task.delay(0.15, function() tween(b, 0.15, {Size = UDim2.new(0, 30, 0, 30)}) end)
+		end)
+	end
+end
+
+section(espPage, "Player ESP")
+toggle(espPage, "Enable ESP (close the hub to see it)", function(v) esp.on = v end)
+toggle(espPage, "Chams (glow through walls)", function(v) esp.chams = v end, true)
+toggle(espPage, "Names", function(v) esp.names = v end, true)
+toggle(espPage, "Distance", function(v) esp.dist = v end, true)
+toggle(espPage, "Health", function(v) esp.health = v end, true)
+toggle(espPage, "Tracers", function(v) esp.tracers = v end)
+toggle(espPage, "Hide teammates", function(v) esp.team = v end)
+section(espPage, "Style")
+toggle(espPage, "Rainbow", function(v) esp.rainbow = v end)
+colorRow(espPage, {
+	Color3.fromRGB(225, 25, 45), Color3.fromRGB(255, 140, 0), Color3.fromRGB(255, 230, 40),
+	Color3.fromRGB(60, 255, 90), Color3.fromRGB(0, 220, 255), Color3.fromRGB(180, 80, 255), Color3.new(1, 1, 1),
+})
+slider(espPage, "Max Distance", 100, 3000, esp.maxDist, function(v) esp.maxDist = v end)
+
+-- Section: Freecam
+do
+	local fcPage = newPage("Freecam")
+	local fc = {on = false, speed = 50, fov = 70, smooth = true}
+	local saved = {}
+	local fcConn
+	local yaw, pitch, tyaw, tpitch = 0, 0, 0, 0
+	local camPos, vel = Vector3.zero, Vector3.zero
+
+	local function stopFreecam()
+		if not fc.on then return end
+		fc.on = false
+		if fcConn then fcConn:Disconnect() fcConn = nil end
+		UIS.MouseBehavior = Enum.MouseBehavior.Default
+		camera.CameraType = saved.type or Enum.CameraType.Custom
+		camera.FieldOfView = saved.fov or 70
+		local root, hum = getRoot(), getHum()
+		if root then root.Anchored = false end
+		if hum then camera.CameraSubject = hum end
+	end
+
+	local function startFreecam()
+		if fc.on then return end
+		fc.on = true
+		saved.type, saved.fov = camera.CameraType, camera.FieldOfView
+		local look = camera.CFrame.LookVector
+		tyaw = math.atan2(-look.X, -look.Z); tpitch = math.asin(math.clamp(look.Y, -1, 1))
+		yaw, pitch = tyaw, tpitch
+		camPos = camera.CFrame.Position
+		vel = Vector3.zero
+		camera.CameraType = Enum.CameraType.Scriptable
+		local root = getRoot()
+		if root then root.Anchored = true end
+
+		fcConn = RunService.RenderStepped:Connect(function(dt)
+			local a = fc.smooth and math.clamp(dt * 14, 0, 1) or 1
+			yaw = yaw + (tyaw - yaw) * a
+			pitch = pitch + (tpitch - pitch) * a
+			local rot = CFrame.fromEulerAnglesYXZ(pitch, yaw, 0)
+
+			local mv = Vector3.zero
+			if controls then
+				local ok, v = pcall(function() return controls:GetMoveVector() end)
+				if ok then mv = v end
+			end
+			local dir = rot.LookVector * -mv.Z + rot.RightVector * mv.X
+			if UIS:IsKeyDown(Enum.KeyCode.E) then dir += Vector3.yAxis end
+			if UIS:IsKeyDown(Enum.KeyCode.Q) then dir -= Vector3.yAxis end
+			local sp = fc.speed * (UIS:IsKeyDown(Enum.KeyCode.LeftShift) and 3 or 1)
+			local target = dir * sp
+			vel = fc.smooth and vel:Lerp(target, math.clamp(dt * 8, 0, 1)) or target
+			camPos = camPos + vel * dt
+
+			camera.CFrame = CFrame.new(camPos) * rot
+			camera.FieldOfView = fc.fov
+		end)
+	end
+
+	conns.fcLook = UIS.InputChanged:Connect(function(input, gp)
+		if not fc.on then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+			tyaw = tyaw - input.Delta.X * 0.004
+			tpitch = math.clamp(tpitch - input.Delta.Y * 0.004, -1.5, 1.5)
+		elseif input.UserInputType == Enum.UserInputType.Touch and not gp then
+			tyaw = tyaw - input.Delta.X * 0.006
+			tpitch = math.clamp(tpitch - input.Delta.Y * 0.006, -1.5, 1.5)
+		end
+	end)
+	conns.fcDown = UIS.InputBegan:Connect(function(i)
+		if fc.on and i.UserInputType == Enum.UserInputType.MouseButton2 then UIS.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition end
+	end)
+	conns.fcUp = UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton2 then UIS.MouseBehavior = Enum.MouseBehavior.Default end
+	end)
+	conns.fcChar = player.CharacterAdded:Connect(function(c)
+		if fc.on then
+			local r = c:WaitForChild("HumanoidRootPart", 5)
+			if r then r.Anchored = true end
+		end
+	end)
+
+	section(fcPage, "Free camera")
+	toggle(fcPage, "Enable Freecam (then close the hub)", function(v) if v then startFreecam() else stopFreecam() end end)
+	section(fcPage, "Settings")
+	slider(fcPage, "Camera Speed", 5, 300, fc.speed, function(v) fc.speed = v end)
+	slider(fcPage, "Field of View", 30, 120, fc.fov, function(v) fc.fov = v end)
+	toggle(fcPage, "Smooth Movement", function(v) fc.smooth = v end, true)
+	section(fcPage, "Tools")
+	local tpBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "Teleport Me To Camera", Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, fcPage)
+	corner(tpBtn, 8)
+	tpBtn.MouseButton1Click:Connect(function()
+		local r = getRoot()
+		if r then r.CFrame = CFrame.new(camera.CFrame.Position) end
+	end)
+	make("TextLabel", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = Color3.fromRGB(205, 130, 130), Text = "PC: WASD move, E / Q up / down, Shift = fast, hold Right Mouse to look.  Mobile: joystick to move, drag the screen to look."}, fcPage)
+end
+
+-- Section: Shaders
+do
+	local shPage = newPage("Shaders")
+	local W = Color3.new(1, 1, 1)
+	local function C(r, g, b) return Color3.fromRGB(r, g, b) end
+
+	local PRESETS = {
+		{name = "🎬 Cinematic", cc = {b = -0.02, c = 0.25, s = -0.1, t = C(255, 236, 215)}, bloom = {i = 0.4, size = 30, th = 1.6}, rays = {i = 0.08, s = 0.6}, dof = {far = 0.15, focus = 60, radius = 40}, light = {exposure = 0.1}, atm = {d = 0.3, color = C(200, 190, 180), haze = 1}},
+		{name = "🌈 Vibrant", cc = {b = 0.02, c = 0.15, s = 0.6, t = C(255, 250, 245)}, bloom = {i = 0.5, size = 24, th = 1.5}, rays = {i = 0.1, s = 0.8}, light = {brightness = 2.5}},
+		{name = "🖤 Noir", cc = {c = 0.4, s = -1, t = W}, bloom = {i = 0.2, size = 20, th = 1.8}, light = {exposure = -0.1}, atm = {d = 0.35, color = C(150, 150, 150), haze = 1.2}},
+		{name = "🌇 Sunset", cc = {c = 0.15, s = 0.3, t = C(255, 200, 160)}, bloom = {i = 0.6, size = 32, th = 1.3}, rays = {i = 0.3, s = 0.9}, light = {clock = 17.8, ambient = C(120, 70, 60), outdoor = C(190, 110, 80), exposure = 0.1}, atm = {d = 0.35, color = C(255, 150, 100), haze = 2, glare = 0.4}},
+		{name = "🟢 Night Vision", cc = {b = 0.1, c = 0.3, s = -0.3, t = C(110, 255, 130)}, bloom = {i = 0.6, size = 28, th = 1.2}, light = {brightness = 1, ambient = C(80, 200, 100), outdoor = C(80, 200, 100), exposure = 0.8}, atm = {d = 0}},
+		{name = "💜 Cyberpunk", cc = {c = 0.35, s = 0.7, t = C(230, 190, 255)}, bloom = {i = 1.2, size = 40, th = 1.0}, light = {clock = 23, ambient = C(60, 0, 100), outdoor = C(0, 120, 160), exposure = 0.2}, atm = {d = 0.4, color = C(255, 0, 170), haze = 2, glare = 0.5}},
+		{name = "☁️ Dreamy", cc = {b = 0.05, c = -0.1, s = 0.15, t = C(255, 225, 240)}, bloom = {i = 1.0, size = 50, th = 0.9}, rays = {i = 0.2, s = 1}, dof = {far = 0.35, focus = 40, radius = 25}, light = {brightness = 3}, atm = {d = 0.3, color = C(255, 210, 235), haze = 1.5}},
+		{name = "📼 Vintage", cc = {b = -0.03, c = 0.1, s = -0.35, t = C(255, 225, 180)}, bloom = {i = 0.25, size = 24, th = 1.7}, light = {ambient = C(110, 90, 70), exposure = -0.05}, atm = {d = 0.25, color = C(210, 180, 140), haze = 1}},
+		{name = "❄️ Frozen", cc = {c = 0.1, s = -0.1, t = C(190, 225, 255)}, bloom = {i = 0.5, size = 30, th = 1.4}, light = {clock = 13, ambient = C(110, 140, 180), outdoor = C(150, 180, 220)}, atm = {d = 0.4, color = C(200, 230, 255), haze = 2}},
+		{name = "🔥 Hellfire", cc = {b = -0.05, c = 0.35, s = 0.5, t = C(255, 120, 90)}, bloom = {i = 0.9, size = 36, th = 1.1}, rays = {i = 0.25, s = 1}, light = {clock = 18, ambient = C(110, 20, 10), outdoor = C(200, 40, 20)}, atm = {d = 0.5, color = C(255, 50, 20), haze = 2.5, glare = 0.6}},
+	}
+
+	local LIGHT_PROPS = {"Brightness", "ClockTime", "Ambient", "OutdoorAmbient", "ExposureCompensation", "ColorShift_Top", "FogEnd", "FogColor"}
+	local fxObjs, lightBackup, atmBackup, atmCreated = {}, nil, nil, false
+	local active, intensity = nil, 100
+	local buttons = {}
+
+	local function lerpV(a, b, k)
+		if typeof(a) == "Color3" then return a:Lerp(b, k) end
+		return a + (b - a) * k
+	end
+
+	local function ensure()
+		if not lightBackup then
+			lightBackup = {}
+			for _, pr in ipairs(LIGHT_PROPS) do lightBackup[pr] = Lighting[pr] end
+		end
+		if not fxObjs.cc then
+			fxObjs.cc = make("ColorCorrectionEffect", {Name = "JN_CC"}, Lighting)
+			fxObjs.bloom = make("BloomEffect", {Name = "JN_Bloom"}, Lighting)
+			fxObjs.rays = make("SunRaysEffect", {Name = "JN_Rays"}, Lighting)
+			fxObjs.dof = make("DepthOfFieldEffect", {Name = "JN_DOF"}, Lighting)
+		end
+		if not fxObjs.atm then
+			local a = Lighting:FindFirstChildOfClass("Atmosphere")
+			if a then
+				atmBackup = {Density = a.Density, Color = a.Color, Haze = a.Haze, Glare = a.Glare}
+				atmCreated = false
+			else
+				a = make("Atmosphere", {Name = "JN_Atmo", Density = 0, Haze = 0, Glare = 0}, Lighting)
+				atmBackup = {Density = 0, Color = C(199, 170, 107), Haze = 0, Glare = 0}
+				atmCreated = true
+			end
+			fxObjs.atm = a
+		end
+	end
+
+	local function apply(P)
+		ensure()
+		local k = intensity / 100
+		local cc, bl, ry, df, L, A = P.cc or {}, P.bloom or {}, P.rays or {}, P.dof or {}, P.light or {}, P.atm or {}
+
+		fxObjs.cc.Brightness = (cc.b or 0) * k
+		fxObjs.cc.Contrast = (cc.c or 0) * k
+		fxObjs.cc.Saturation = (cc.s or 0) * k
+		fxObjs.cc.TintColor = W:Lerp(cc.t or W, k)
+
+		fxObjs.bloom.Intensity = (bl.i or 0) * k
+		fxObjs.bloom.Size = bl.size or 24
+		fxObjs.bloom.Threshold = bl.th or 1.5
+
+		fxObjs.rays.Intensity = (ry.i or 0) * k
+		fxObjs.rays.Spread = ry.s or 1
+
+		fxObjs.dof.FarIntensity = (df.far or 0) * k
+		fxObjs.dof.NearIntensity = 0
+		fxObjs.dof.FocusDistance = df.focus or 0
+		fxObjs.dof.InFocusRadius = df.radius or 30
+
+		local function tl(prop, target)
+			if target ~= nil then Lighting[prop] = lerpV(lightBackup[prop], target, k)
+			else Lighting[prop] = lightBackup[prop] end
+		end
+		tl("Brightness", L.brightness); tl("ClockTime", L.clock)
+		tl("Ambient", L.ambient); tl("OutdoorAmbient", L.outdoor)
+		tl("ExposureCompensation", L.exposure)
+
+		local atm = fxObjs.atm
+		atm.Density = lerpV(atmBackup.Density, A.d or atmBackup.Density, k)
+		atm.Color = lerpV(atmBackup.Color, A.color or atmBackup.Color, k)
+		atm.Haze = lerpV(atmBackup.Haze, A.haze or atmBackup.Haze, k)
+		atm.Glare = lerpV(atmBackup.Glare, A.glare or atmBackup.Glare, k)
+	end
+
+	local function resetShaders()
+		active = nil
+		for key, o in pairs(fxObjs) do
+			if key ~= "atm" then o:Destroy() end
+		end
+		if fxObjs.atm then
+			if atmCreated then
+				fxObjs.atm:Destroy()
+			else
+				for pr, v in pairs(atmBackup) do fxObjs.atm[pr] = v end
+			end
+		end
+		if lightBackup then
+			for pr, v in pairs(lightBackup) do Lighting[pr] = v end
+		end
+		fxObjs, lightBackup, atmBackup = {}, nil, nil
+		for _, b in pairs(buttons) do tween(b, 0.2, {BackgroundColor3 = THEME.panel}) end
+	end
+
+	local function choose(idx)
+		if active == idx then resetShaders() return end
+		active = idx
+		apply(PRESETS[idx])
+		for i, b in pairs(buttons) do
+			tween(b, 0.2, {BackgroundColor3 = (i == idx) and THEME.accent or THEME.panel})
+		end
+	end
+
+	section(shPage, "Shader presets (tap again to turn off)")
+	local grid = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, shPage)
+	make("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 42), CellPadding = UDim2.new(0, 8, 0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, grid)
+	for i, P in ipairs(PRESETS) do
+		local b = make("TextButton", {LayoutOrder = i, BackgroundColor3 = THEME.panel, Text = P.name, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, grid)
+		corner(b, 8)
+		buttons[i] = b
+		b.MouseButton1Click:Connect(function() choose(i) end)
+	end
+
+	section(shPage, "Settings")
+	slider(shPage, "Intensity %", 10, 100, intensity, function(v)
+		intensity = v
+		if active then apply(PRESETS[active]) end
+	end)
+	local resetBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "Reset Shaders", Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, shPage)
+	corner(resetBtn, 8)
+	resetBtn.MouseButton1Click:Connect(resetShaders)
+end
+
+-- Section: Weather
+do
+	local wPage = newPage("Weather")
+	local function C(r, g, b) return Color3.fromRGB(r, g, b) end
+	local TEX = {
+		spark = "rbxasset://textures/particles/sparkles_main.dds",
+		smoke = "rbxasset://textures/particles/smoke_main.dds",
+	}
+	local N = Enum.NormalId
+
+	local RAIN = {tex = "spark", color = C(185, 205, 255), size = 0.35, transp = 0.3, life = {0.9, 1.1}, speed = {110, 130}, accel = Vector3.new(0, -20, 0), squash = -3, spread = Vector2.new(3, 3), light = 0.2, rate = 350}
+	local SNOW = {tex = "spark", color = Color3.new(1, 1, 1), size = 0.45, transp = 0.05, life = {7, 9}, speed = {5, 10}, accel = Vector3.new(3, 0, 1), spread = Vector2.new(25, 25), light = 0.3, rate = 150}
+	local function with(base, over)
+		local t = {}
+		for k, v in pairs(base) do t[k] = v end
+		for k, v in pairs(over) do t[k] = v end
+		return t
+	end
+
+	local PRESETS = {
+		{name = "🌧️ Rain", em = {RAIN},
+			fog = {fin = 600, color = C(140, 150, 165)}, light = {brightness = 1.2, ambient = C(90, 95, 110), outdoor = C(100, 110, 130), exposure = -0.2}},
+		{name = "⛈️ Thunderstorm", lightning = true, em = {with(RAIN, {rate = 800, accel = Vector3.new(12, -25, 0)})},
+			fog = {fin = 350, color = C(60, 65, 80)}, light = {brightness = 0.6, ambient = C(55, 60, 75), outdoor = C(60, 65, 85), exposure = -0.4}},
+		{name = "❄️ Snow", em = {SNOW},
+			fog = {fin = 900, color = C(225, 235, 245)}, light = {brightness = 2.2, ambient = C(150, 160, 175), outdoor = C(170, 180, 200)}},
+		{name = "🌨️ Blizzard", em = {with(SNOW, {rate = 600, speed = {25, 40}, accel = Vector3.new(35, 0, 8), size = 0.5})},
+			fog = {fin = 120, color = C(235, 240, 248)}, light = {brightness = 2, ambient = C(170, 175, 185), outdoor = C(190, 195, 205)}},
+		{name = "🌫️ Fog", em = {{at = "ground", tex = "smoke", color = C(210, 215, 220), size = 22, transp = 0.82, life = {7, 9}, speed = {1, 3}, spread = Vector2.new(180, 180), rate = 6}},
+			fog = {fin = 90, start = 0, color = C(200, 205, 210)}, light = {ambient = C(120, 125, 130)}},
+		{name = "🏜️ Sandstorm", em = {
+				{at = "ground", tex = "smoke", color = C(205, 165, 105), size = 14, transp = 0.65, life = {3, 4}, speed = {50, 70}, dir = N.Right, spread = Vector2.new(15, 15), rate = 45},
+				{tex = "spark", color = C(215, 175, 110), size = 0.25, transp = 0.2, life = {1.5, 2.5}, speed = {40, 60}, dir = N.Right, spread = Vector2.new(20, 20), rate = 200},
+			},
+			fog = {fin = 60, color = C(200, 160, 100)}, light = {ambient = C(150, 110, 70), outdoor = C(190, 140, 80)}},
+		{name = "🔥 Hellfall", em = {
+				{tex = "spark", color = C(130, 130, 130), size = 0.4, transp = 0.3, life = {8, 10}, speed = {4, 8}, accel = Vector3.new(2, 0, 1), spread = Vector2.new(20, 20), rate = 120},
+				{at = "ground", tex = "spark", color = C(255, 120, 30), size = 0.3, transp = 0, life = {3, 5}, speed = {6, 12}, dir = N.Top, accel = Vector3.new(0, 2, 0), spread = Vector2.new(25, 25), light = 1, rate = 70},
+			},
+			fog = {fin = 250, color = C(70, 10, 5)}, light = {brightness = 1, ambient = C(110, 25, 15), outdoor = C(180, 40, 20)}},
+		{name = "☣️ Toxic Smog", em = {{at = "ground", tex = "smoke", color = C(110, 200, 70), size = 24, transp = 0.8, life = {7, 9}, speed = {1, 3}, spread = Vector2.new(180, 180), rate = 8}},
+			fog = {fin = 110, start = 0, color = C(90, 150, 60)}, light = {ambient = C(80, 130, 60), outdoor = C(100, 160, 70)}},
+	}
+
+	local PROPS = {"Brightness", "Ambient", "OutdoorAmbient", "ExposureCompensation", "FogEnd", "FogStart", "FogColor"}
+	local backup, skyPart, groundPart, flashCC
+	local active, intensity, wind = nil, 100, 0
+	local buttons = {}
+	local token = 0
+
+	local function lerpV(prop, a, b, k)
+		if typeof(a) == "Color3" then return a:Lerp(b, k) end
+		if prop == "FogEnd" then return 1 / ((1 / a) + ((1 / b) - (1 / a)) * k) end
+		return a + (b - a) * k
+	end
+
+	local function mkPart(name)
+		return make("Part", {Name = name, Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false, Transparency = 1, Size = Vector3.new(70, 1, 70)}, camera)
+	end
+
+	local function ensure()
+		if not backup then
+			backup = {}
+			for _, pr in ipairs(PROPS) do backup[pr] = Lighting[pr] end
+		end
+		if not skyPart or not skyPart.Parent then skyPart = mkPart("JN_Sky") end
+		if not groundPart or not groundPart.Parent then groundPart = mkPart("JN_Ground") end
+	end
+
+	conns.weatherFollow = RunService.RenderStepped:Connect(function()
+		local pos = camera.CFrame.Position
+		if skyPart and skyPart.Parent then skyPart.CFrame = CFrame.new(pos + Vector3.new(0, 45, 0)) end
+		if groundPart and groundPart.Parent then groundPart.CFrame = CFrame.new(pos - Vector3.new(0, 2, 0)) end
+	end)
+
+	local function clearEmitters()
+		for _, part in ipairs({skyPart, groundPart}) do
+			if part then
+				for _, c in ipairs(part:GetChildren()) do
+					if c:IsA("ParticleEmitter") then c:Destroy() end
+				end
+			end
+		end
+	end
+
+	local function buildEmitter(spec, k)
+		local pe = Instance.new("ParticleEmitter")
+		pe.Texture = TEX[spec.tex or "spark"]
+		pe.Color = ColorSequence.new(spec.color)
+		pe.Size = NumberSequence.new(spec.size)
+		pe.Transparency = NumberSequence.new(spec.transp or 0.3)
+		pe.Lifetime = NumberRange.new(spec.life[1], spec.life[2])
+		pe.Speed = NumberRange.new(spec.speed[1], spec.speed[2])
+		pe.Rate = spec.rate * k
+		pe.SpreadAngle = spec.spread or Vector2.zero
+		pe.EmissionDirection = spec.dir or N.Bottom
+		pe.Acceleration = (spec.accel or Vector3.zero) + Vector3.new(wind, 0, wind * 0.3)
+		pe.LightEmission = spec.light or 0
+		pe.LightInfluence = 0
+		if spec.squash then pe.Squash = NumberSequence.new(spec.squash) end
+		pe.Parent = (spec.at == "ground") and groundPart or skyPart
+	end
+
+	-- Lightning
+	local function flash()
+		if not flashCC or not flashCC.Parent then
+			flashCC = Instance.new("ColorCorrectionEffect")
+			flashCC.Name = "JN_Flash"
+			flashCC.Parent = Lighting
+		end
+		for _ = 1, math.random(1, 3) do
+			flashCC.Brightness = 0.6; flashCC.Contrast = 0.2
+			tween(flashCC, 0.25, {Brightness = 0, Contrast = 0})
+			task.wait(0.12 + math.random() * 0.15)
+		end
+		task.delay(0.4 + math.random() * 1.5, function()
+			if not sfxEnabled then return end
+			pcall(function()
+				local snd = Instance.new("Sound")
+				snd.SoundId = "rbxasset://sounds/impact_explosion_03.mp3"
+				snd.Volume = 0.7; snd.PlaybackSpeed = 0.45
+				snd.Parent = SoundService
+				snd:Play()
+				Debris:AddItem(snd, 6)
+			end)
+		end)
+	end
+	local function startLightning()
+		token += 1
+		local my = token
+		task.spawn(function()
+			while token == my do
+				task.wait(3 + math.random() * 7)
+				if token == my then flash() end
+			end
+		end)
+	end
+
+	local function apply(P)
+		ensure()
+		clearEmitters()
+		local k = intensity / 100
+		for _, spec in ipairs(P.em) do buildEmitter(spec, k) end
+		local L, F = P.light or {}, P.fog or {}
+		local function tl(prop, target)
+			if target ~= nil then Lighting[prop] = lerpV(prop, backup[prop], target, k)
+			else Lighting[prop] = backup[prop] end
+		end
+		tl("Brightness", L.brightness); tl("Ambient", L.ambient); tl("OutdoorAmbient", L.outdoor); tl("ExposureCompensation", L.exposure)
+		tl("FogEnd", F.fin); tl("FogStart", F.start); tl("FogColor", F.color)
+		if P.lightning then startLightning() else token += 1 end
+	end
+
+	local function resetWeather()
+		active = nil
+		token += 1
+		clearEmitters()
+		if skyPart then skyPart:Destroy() skyPart = nil end
+		if groundPart then groundPart:Destroy() groundPart = nil end
+		if flashCC then flashCC:Destroy() flashCC = nil end
+		if backup then
+			for pr, v in pairs(backup) do Lighting[pr] = v end
+			backup = nil
+		end
+		for _, b in pairs(buttons) do tween(b, 0.2, {BackgroundColor3 = THEME.panel}) end
+	end
+
+	local function choose(idx)
+		if active == idx then resetWeather() return end
+		active = idx
+		apply(PRESETS[idx])
+		for i, b in pairs(buttons) do
+			tween(b, 0.2, {BackgroundColor3 = (i == idx) and THEME.accent or THEME.panel})
+		end
+	end
+
+	section(wPage, "Weather (tap again to turn off)")
+	local grid = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, wPage)
+	make("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 42), CellPadding = UDim2.new(0, 8, 0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, grid)
+	for i, P in ipairs(PRESETS) do
+		local b = make("TextButton", {LayoutOrder = i, BackgroundColor3 = THEME.panel, Text = P.name, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, grid)
+		corner(b, 8)
+		buttons[i] = b
+		b.MouseButton1Click:Connect(function() choose(i) end)
+	end
+
+	section(wPage, "Settings")
+	slider(wPage, "Intensity %", 10, 100, intensity, function(v)
+		intensity = v
+		if active then apply(PRESETS[active]) end
+	end)
+	slider(wPage, "Wind", 0, 60, wind, function(v)
+		wind = v
+		if active then apply(PRESETS[active]) end
+	end)
+	slider(wPage, "Time of Day", 0, 24, math.floor(Lighting.ClockTime), function(v) Lighting.ClockTime = v end)
+	local clearBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "Clear Weather", Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, wPage)
+	corner(clearBtn, 8)
+	clearBtn.MouseButton1Click:Connect(resetWeather)
+end
+
+-- Section: Songs (music player)
+do
+	local sPage = newPage("Songs")
+
+	-- {name, artist, ids}. ids = list of Roblox audio IDs; the player tries them in order until one loads.
+	-- IDs come from public community lists and Roblox removes/privatizes audio often, so some may fail.
+	local songs = {
+		{name = "It's Raining Tacos", artist = "Parry Gripp", ids = {142376088, 152745539, 491220954}},
+		{name = "She Said Do You Love Me", artist = "no ID yet - add one below", ids = {}},
+		{name = "Metamorphosis", artist = "INTERWORLD", ids = {15689451063}},
+		{name = "Never Gonna Give You Up", artist = "Rick Astley", ids = {4581203569, 1544291808, 692020849}},
+		{name = "Uptown Funk", artist = "Mark Ronson ft. Bruno Mars", ids = {345516556}},
+		{name = "Levitating", artist = "Dua Lipa", ids = {5215548352}},
+		{name = "Love Nwantiti", artist = "CKay", ids = {7391060600}},
+		{name = "abcdefu", artist = "GAYLE", ids = {419651987}},
+		{name = "All of Me", artist = "John Legend", ids = {140596838}},
+		{name = "Call Me Maybe", artist = "Carly Rae Jepsen", ids = {956289401}},
+	}
+
+	local music = Instance.new("Sound")
+	music.Name = "JN_Music"
+	music.Volume = 0.6
+	music.Parent = SoundService
+
+	local current, playToken = nil, 0
+	local autoplay, shuffle = true, false
+	local rows = {}
+	local rebuildList
+
+	-- Now playing card
+	section(sPage, "Now playing")
+	local card = make("Frame", {Size = UDim2.new(1, 0, 0, 196), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, sPage)
+	corner(card, 10)
+	local nowTitle = make("TextLabel", {Size = UDim2.new(1, -24, 0, 24), Position = UDim2.new(0, 12, 0, 8), BackgroundTransparency = 1, Text = "Nothing playing", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, card)
+	local nowStatus = make("TextLabel", {Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 32), BackgroundTransparency = 1, Text = "Pick a song below", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Color3.fromRGB(205, 130, 130), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, card)
+
+	local viz = make("Frame", {Size = UDim2.new(1, -24, 0, 50), Position = UDim2.new(0, 12, 0, 56), BackgroundTransparency = 1}, card)
+	local BAR_N, bars = 28, {}
+	for i = 1, BAR_N do
+		local f = make("Frame", {AnchorPoint = Vector2.new(0, 1), Size = UDim2.new(1 / BAR_N, -3, 0.06, 0), Position = UDim2.new((i - 1) / BAR_N, 0, 1, 0), BackgroundColor3 = THEME.accent, BorderSizePixel = 0}, viz)
+		corner(f, 2)
+		bars[i] = {f = f, h = 0.06}
+	end
+
+	local progBar = make("TextButton", {Size = UDim2.new(1, -24, 0, 8), Position = UDim2.new(0, 12, 0, 116), BackgroundColor3 = THEME.off, Text = "", AutoButtonColor = false}, card)
+	corner(progBar, 4)
+	local progFill = make("Frame", {Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = THEME.accent, BorderSizePixel = 0}, progBar)
+	corner(progFill, 4)
+	local timeLbl = make("TextLabel", {Size = UDim2.new(1, -24, 0, 16), Position = UDim2.new(0, 12, 0, 127), BackgroundTransparency = 1, Text = "0:00 / 0:00", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text}, card)
+
+	local ctlRow = make("Frame", {Size = UDim2.new(1, -24, 0, 38), Position = UDim2.new(0, 12, 0, 150), BackgroundTransparency = 1}, card)
+	make("UIGridLayout", {CellSize = UDim2.new(0.25, -6, 1, 0), CellPadding = UDim2.new(0, 8, 0, 0), SortOrder = Enum.SortOrder.LayoutOrder}, ctlRow)
+
+	local function fmt(t)
+		t = math.floor(t)
+		return string.format("%d:%02d", t // 60, t % 60)
+	end
+
+	progBar.InputBegan:Connect(function(i)
+		if (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) and music.TimeLength > 0 then
+			local rel = math.clamp((i.Position.X - progBar.AbsolutePosition.X) / progBar.AbsoluteSize.X, 0, 1)
+			music.TimePosition = rel * music.TimeLength
+		end
+	end)
+
+	conns.songs = RunService.RenderStepped:Connect(function()
+		local len = music.TimeLength
+		if len > 0 then
+			progFill.Size = UDim2.new(math.clamp(music.TimePosition / len, 0, 1), 0, 1, 0)
+			timeLbl.Text = fmt(music.TimePosition) .. " / " .. fmt(len)
+		end
+		local lvl = music.IsPlaying and math.clamp(music.PlaybackLoudness / 450, 0, 1) or 0
+		local t = os.clock()
+		for i, b in ipairs(bars) do
+			local target = 0.06 + lvl * (0.25 + 0.75 * math.abs(math.sin(t * 5 + i * 0.65)))
+			b.h = b.h + (target - b.h) * 0.3
+			b.f.Size = UDim2.new(1 / BAR_N, -3, b.h, 0)
+		end
+	end)
+
+	-- Playback logic
+	local function setStatus(t) nowStatus.Text = t end
+
+	local function tryLoad(id, my)
+		music.SoundId = "rbxassetid://" .. id
+		task.wait(0.2)
+		local t0 = os.clock()
+		while os.clock() - t0 < 5 do
+			if my ~= playToken then return false end
+			if music.IsLoaded and music.TimeLength > 0 then return true end
+			task.wait(0.1)
+		end
+		return false
+	end
+
+	local function highlight()
+		for i, b in pairs(rows) do
+			tween(b, 0.2, {BackgroundColor3 = (i == current) and THEME.accent or THEME.panel})
+		end
+	end
+
+	local function playSong(i)
+		local song = songs[i]
+		if not song then return end
+		playToken += 1
+		local my = playToken
+		current = i
+		music:Stop()
+		nowTitle.Text = song.name .. "  -  " .. song.artist
+		progFill.Size = UDim2.new(0, 0, 1, 0)
+		timeLbl.Text = "0:00 / 0:00"
+		highlight()
+		if #song.ids == 0 then
+			setStatus("No ID set. Paste an audio ID below and tap Add Song.")
+			return
+		end
+		setStatus("Loading...")
+		for n, id in ipairs(song.ids) do
+			if tryLoad(id, my) then
+				if my ~= playToken then return end
+				music.Looped = false
+				music:Play()
+				setStatus("Playing  (ID " .. id .. ")")
+				return
+			end
+			if my ~= playToken then return end
+			if n < #song.ids then setStatus("Trying backup ID " .. (n + 1) .. "...") end
+		end
+		setStatus("Couldn't load - Roblox may have removed it. Try another or add an ID below.")
+	end
+
+	local function stepIndex(dir)
+		if #songs == 0 then return nil end
+		if shuffle then
+			for _ = 1, 20 do
+				local r = math.random(1, #songs)
+				if r ~= current and #songs[r].ids > 0 then return r end
+			end
+		end
+		local i = current or (dir > 0 and 0 or 1)
+		for _ = 1, #songs do
+			i = (i - 1 + dir) % #songs + 1
+			if #songs[i].ids > 0 then return i end
+		end
+		return nil
+	end
+
+	music.Ended:Connect(function()
+		if autoplay then
+			local n = stepIndex(1)
+			if n then playSong(n) end
+		end
+	end)
+
+	local function ctl(text, order, cb)
+		local b = make("TextButton", {LayoutOrder = order, BackgroundColor3 = THEME.bg, Text = text, Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = THEME.text, AutoButtonColor = false}, ctlRow)
+		corner(b, 8)
+		b.MouseButton1Click:Connect(cb)
+	end
+	ctl("⏮", 1, function() local n = stepIndex(-1); if n then playSong(n) end end)
+	ctl("⏯", 2, function()
+		if not current then
+			local n = stepIndex(1)
+			if n then playSong(n) end
+		elseif music.IsPlaying then
+			music:Pause(); setStatus("Paused")
+		elseif music.IsLoaded and music.TimeLength > 0 then
+			music:Resume(); setStatus("Playing")
+		else
+			playSong(current)
+		end
+	end)
+	ctl("⏭", 3, function() local n = stepIndex(1); if n then playSong(n) end end)
+	ctl("⏹", 4, function()
+		playToken += 1
+		music:Stop()
+		setStatus("Stopped")
+		progFill.Size = UDim2.new(0, 0, 1, 0)
+	end)
+
+	-- Settings
+	section(sPage, "Player settings")
+	slider(sPage, "Volume", 0, 100, 60, function(v) music.Volume = v / 100 end)
+	slider(sPage, "Speed %", 50, 200, 100, function(v) music.PlaybackSpeed = v / 100 end)
+	toggle(sPage, "Loop current song", function(v) music.Looped = v end)
+	toggle(sPage, "Autoplay next song", function(v) autoplay = v end, true)
+	toggle(sPage, "Shuffle", function(v) shuffle = v end)
+
+	-- Song list
+	section(sPage, "Songs (tap to play)")
+	local list = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, sPage)
+	make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+
+	function rebuildList()
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		rows = {}
+		for i, song in ipairs(songs) do
+			local b = make("TextButton", {LayoutOrder = i, Size = UDim2.new(1, 0, 0, 42), BackgroundColor3 = (i == current) and THEME.accent or THEME.panel, Text = "", AutoButtonColor = false}, list)
+			corner(b, 8)
+			make("TextLabel", {Size = UDim2.new(1, -20, 0, 20), Position = UDim2.new(0, 12, 0, 3), BackgroundTransparency = 1, Text = song.name, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, b)
+			make("TextLabel", {Size = UDim2.new(1, -20, 0, 16), Position = UDim2.new(0, 12, 0, 23), BackgroundTransparency = 1, Text = song.artist, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = Color3.fromRGB(205, 130, 130), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, b)
+			rows[i] = b
+			b.MouseButton1Click:Connect(function() playSong(i) end)
+		end
+	end
+	rebuildList()
+
+	-- Add your own audio ID
+	section(sPage, "Add a song (Roblox audio ID)")
+	local function box(placeholder)
+		local tb = make("TextBox", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "", PlaceholderText = placeholder, PlaceholderColor3 = Color3.fromRGB(150, 100, 100), TextColor3 = THEME.text, Font = Enum.Font.Gotham, TextSize = 14, ClearTextOnFocus = false}, sPage)
+		corner(tb, 8)
+		return tb
+	end
+	local nameBox = box("Song name (optional)")
+	local idBox = box("Audio ID, numbers only")
+	local addBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.accent, Text = "Add Song", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false}, sPage)
+	corner(addBtn, 8)
+	addBtn.MouseButton1Click:Connect(function()
+		local id = tonumber((idBox.Text:gsub("%D", "")))
+		if not id then setStatus("Enter a numeric audio ID first."); return end
+		local name = nameBox.Text:match("^%s*(.-)%s*$")
+		if name == "" and current and #songs[current].ids == 0 then
+			table.insert(songs[current].ids, id)          -- fill the empty song that's selected
+			setStatus("ID saved. Tap the song to play it.")
+		else
+			table.insert(songs, {name = (name ~= "" and name) or ("Custom " .. id), artist = "Custom", ids = {id}})
+			setStatus("Added to the list.")
+		end
+		idBox.Text, nameBox.Text = "", ""
+		rebuildList()
+	end)
+	make("TextLabel", {Size = UDim2.new(1, 0, 0, 64), BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Color3.fromRGB(205, 130, 130), Text = "Music keeps playing when the hub is closed. Tip: select 'She Said Do You Love Me', leave the name blank, paste its ID and tap Add Song to fill it in."}, sPage)
+end
+
+-- Section: Animations (Walk styles + Emotes)
+do
+	local aPage = newPage("Animations")
+	aPage.ScrollingEnabled = false
+	aPage.AutomaticCanvasSize = Enum.AutomaticSize.None
+	aPage.CanvasSize = UDim2.new()
+
+	-- Official Roblox R15 animation packs {name, walk id, run id} (from the Roblox Creator Hub docs).
+	-- IDs are kept as strings on purpose: big numbers turn into 1.23e+14 when joined to text in Lua.
+	local WALKS = {
+		{name = "Astronaut",  walk = "891667138",  run = "891636393"},
+		{name = "Bubbly",     walk = "910034870",  run = "910025107"},
+		{name = "Cartoony",   walk = "742640026",  run = "742638842"},
+		{name = "Elder",      walk = "845403856",  run = "845386501"},
+		{name = "Knight",     walk = "657552124",  run = "657564596"},
+		{name = "Levitation", walk = "616013216",  run = "616010382"},
+		{name = "Mage",       walk = "707897309",  run = "707861613"},
+		{name = "Ninja",      walk = "656121766",  run = "656118852"},
+		{name = "Pirate",     walk = "750785693",  run = "750783738"},
+		{name = "Robot",      walk = "616095330",  run = "616091570"},
+		{name = "Rthro",      walk = "2510202577", run = "2510198475"},
+		{name = "Stylish",    walk = "616146177",  run = "616140816"},
+		{name = "Superhero",  walk = "616122287",  run = "616117076"},
+		{name = "Toy",        walk = "782843345",  run = "782842708"},
+		{name = "Vampire",    walk = "1083473930", run = "1083462077"},
+		{name = "Werewolf",   walk = "1083178339", run = "1083216690"},
+		{name = "Zombie",     walk = "616168032",  run = "616163682"},
+	}
+
+	-- Emotes: the 7 default chat emotes first, then every catalog emote below (sorted A-Z).
+	local DEFAULT_EMOTES = {
+		{"Wave", "507770239"}, {"Point", "507770453"}, {"Dance", "507771019"}, {"Dance 2", "507776043"},
+		{"Dance 3", "507777268"}, {"Laugh", "507770818"}, {"Cheer", "507770677"},
+	}
+	local EMOTE_DATA = [==[
+Salute|3360689775
+Applaud|5915779043
+Tilt|3360692915
+Baby Queen - Bouncy Twirl|14353423348
+Yungblud Happier Jump|15610015346
+Baby Queen - Face Frame|14353421343
+Baby Queen - Strut|14353425085
+KATSEYE - Touch|139021427684680
+Secret Handshake Dance|120642514156293
+Godlike|3823158750
+Mae Stephens - Piano Hands|16553249658
+Alo Yoga Pose - Lotus Position|12507097350
+d4vd - Backflip|15694504637
+Bored|5230661597
+Cuco - Levitate|15698511500
+Hero Landing|5104377791
+Sleep|4689362868
+Shrug|3576968026
+Shy|3576717965
+Festive Dance|15679955281
+V Pose - Tommy Hilfiger|10214418283
+Olivia Rodrigo Head Bop|15554010118
+Elton John - Heart Shuffle|17748346932
+Bone Chillin Bop|15123050663
+Curtsy|4646306583
+Floss Dance|5917570207
+Hello|3576686446
+Victory Dance|15506503658
+Monkey|3716636630
+TWICE Feel Special|14900153406
+Point 2|3576823880
+Quiet Waves|7466046574
+HIPMOTION - Amaarae|16572756230
+Frosty Flair - Tommy Hilfiger|10214406616
+Chappell Roan HOT TO GO!|79312439851071
+Stadium|3360686498
+Skibidi Toilet - Titan Speakerman Laser Spin|103102322875221
+Sad|4849502101
+Greatest|3762654854
+Sturdy Dance - Ice Spice|17746270218
+Elton John - Heart Skip|11309263077
+Paris Hilton - Iconic IT-Grrrl|15392932768
+Fashion Roadkill|73683655527605
+Nicki Minaj Starships|15571540519
+TWICE LIKEY|14900151704
+Nicki Minaj Boom Boom Boom|15571538346
+Sol de Janeiro - Samba|16276506814
+HUGO Lets Drive!|17360720445
+Paris Hilton - Sliving For The Groove|15392927897
+Tommy - Archer|13823339506
+Beauty Touchdown|16303091119
+Cower|4940597758
+Happy|4849499887
+Flex Walk|15506506103
+Team USA Breaking Emote|18526338976
+Zombie|4212496830
+Olivia Rodrigo Fall Back to Float|15554016057
+Stray Kids Walkin On Water|100773414188482
+Haha|4102315500
+Baby Queen - Air Guitar & Knee Slide|14353417553
+Dizzy|3934986896
+High Wave|5915776835
+Beckon|5230615437
+Show Dem Wrists - KSI|7202898984
+Jumping Wave|4940602656
+Baby Queen - Dramatic Bow|14353419229
+Fast Hands|4272351660
+Dolphin Dance|5938365243
+Wake Up Call - KSI|7202900159
+Jawny - Stomp|16392120020
+Elton John - Rock Out|11753545334
+Paris Hilton - Checking My Angles|15392937495
+Power Blast|4849497510
+Bodybuilder|3994130516
+Line Dance|4049646104
+Rock n Roll|15506496093
+Agree|4849487550
+Celebrate|3994127840
+Mini Kong|17000058939
+TMNT Dance|18665886405
+ALTEGO - Couldn't Care Less|92859581691366
+Rolling Stones Guitar Strum|18148839527
+Rock Out - Bebe Rexha|18225077553
+ericdoa - dance|15698510244
+Confused|4940592718
+Ay-Yo Dance Move - NCT 127|12804173616
+Rock On|5915782672
+Imagine Dragons - Bones Dance|15689314578
+Mae Stephens - Arm Wave|16584496781
+Uprise - Tommy Hilfiger|10275057230
+Sidekicks - George Ezra|10370922566
+Boxing Punch - KSI|7202896732
+Fashionable|3576745472
+Paris Hilton Sanasa|16126526506
+Baby Dance|4272484885
+Mean Girls Dance Break|15963348695
+Samba|6869813008
+NBA Monster Dunk|117511481049460
+Dancin Shoes - Twenty One Pilots|7405123844
+YUNGBLUD - HIGH KICK|14022978026
+Twirl|3716633898
+Elton John - Elevate|11394056822
+GloRilla - Tomorrow Dance|15689315657
+Side to Side|3762641826
+Wisp - air guitar|17370797454
+Kick It Dance Move - NCT 127|12259888240
+Flowing Breeze|7466047578
+The Zabb|71389516735424
+Old Town Road Dance - Lil Nas X|5938394742
+TWICE I GOT YOU part 1|16215060261
+Disagree|4849495710
+Elton John - Still Standing|11435177473
+Break Dance|5915773992
+Wanna play?|16646438742
+T|3576719440
+TWICE I GOT YOU part 2|16256253954
+Cha Cha|6865013133
+Floor Rock Freeze - Tommy Hilfiger|10214411646
+High Hands|9710994651
+Daves Spin Move - Glass Animals|16276501655
+Jumping Cheer|5895009708
+Alo Yoga Pose - Warrior II|12507106431
+Alo Yoga Pose - Triangle|12507120275
+SpongeBob Imaginaaation|18443268949
+Olivia Rodrigo good 4 u|15554013003
+It Aint My Fault - Zara Larsson|6797948622
+Get Out|3934984583
+Super Charge|10478368365
+Fashion Klossette - Runway my way|126683684984862
+Cartwheel - George Ezra|10370929905
+Shuffle|4391208058
+Tree|4049634387
+Take Me Under - Zara Larsson|6797938823
+HOLIDAY Dance - Lil Nas X|5938396308
+Hips Poppin - Zara Larsson|6797919579
+Robot|3576721660
+Dorky Dance|4212499637
+2 Baddies Dance Move - NCT 127|12259890638
+AOK - Tai Verdes|7942960760
+Tantrum|5104374556
+Y|4391211308
+Shrek Roar|18524331128
+Fishing|3994129128
+Rodeo Dance - Lil Nas X|5938397555
+Tommy K-Pop Mic Drop|14024722653
+Fancy Feet|3934988903
+Lasso Turn - Tai Verdes|7942972744
+Panini Dance - Lil Nas X|5915781665
+Sticker Dance Move - NCT 127|12259885838
+NBA WNBA Fadeaway|18526373545
+Around Town|3576747102
+Rock Guitar - Royal Blood|6532155086
+Mean Mug - Tommy Hilfiger|10214415687
+Saturday Dance - Twenty One Pilots|7422833723
+Swan Dance|7466048475
+On The Outside - Twenty One Pilots|7422841700
+Elton John - Cat Man|11435175895
+Jacks|3570649048
+Keeping Time|4646306072
+Elton John - Piano Jump|11453096488
+Air Dance|4646302011
+Rise Above - The Chainsmokers|13071993910
+Boom Boom Clap - George Ezra|10370934040
+Arm Twist|9710992846
+Top Rock|3570535774
+Air Guitar|15506499986
+Cobra Arms - Tai Verdes|7942964447
+Block Partier|6865011755
+Rock Star - Royal Blood|6533100850
+Louder|3576751796
+Drum Solo - Royal Blood|6532844183
+Sneaky|3576754235
+Idol|4102317848
+Swish|3821527813
+Drummer Moves - Twenty One Pilots|7422838770
+Up and Down - Twenty One Pilots|7422843994
+Chill Vibes - George Ezra|10370918044
+Drum Master - Royal Blood|6531538868
+]==]
+
+	local emotes, extra, seen = {}, {}, {}
+	for _, e in ipairs(DEFAULT_EMOTES) do
+		emotes[#emotes + 1] = {name = e[1], id = e[2]}
+		seen[e[2]] = true
+	end
+	for name, id in EMOTE_DATA:gmatch("([^\n|]+)|(%d+)") do
+		if not seen[id] then
+			seen[id] = true
+			extra[#extra + 1] = {name = name, id = id}
+		end
+	end
+	table.sort(extra, function(a, b) return a.name:lower() < b.name:lower() end)
+	for _, e in ipairs(extra) do emotes[#emotes + 1] = e end
+
+	----------------------------------------------------------------
+	-- UI skeleton: [Walk | Emotes] sub-tabs, status line, one list per sub-tab
+	----------------------------------------------------------------
+	local subRow = make("Frame", {LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1}, aPage)
+	make("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 1, 0), CellPadding = UDim2.new(0, 8, 0, 0), SortOrder = Enum.SortOrder.LayoutOrder}, subRow)
+
+	local statusLbl = make("TextLabel", {LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = THEME.panel, Text = "", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text, TextTruncate = Enum.TextTruncate.AtEnd}, aPage)
+	corner(statusLbl, 8)
+
+	local walkBox = make("Frame", {LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 300), BackgroundTransparency = 1}, aPage)
+	local emoteBox = make("Frame", {LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 300), BackgroundTransparency = 1, Visible = false}, aPage)
+	make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, emoteBox)
+
+	-- The lists fill whatever height is left on screen (page height - bottom padding - header rows)
+	local function fit()
+		local h = math.max(160, aPage.AbsoluteSize.Y - 80 - 36 - 26 - 16)
+		walkBox.Size = UDim2.new(1, 0, 0, h)
+		emoteBox.Size = UDim2.new(1, 0, 0, h)
+	end
+	aPage:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+	fit()
+
+	local function scrollList(parent, size, order)
+		local sf = make("ScrollingFrame", {LayoutOrder = order, Size = size, BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new()}, parent)
+		make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, sf)
+		make("UIPadding", {PaddingRight = UDim.new(0, 6)}, sf)
+		return sf
+	end
+
+	local function listButton(parent, order, text)
+		local b = make("TextButton", {LayoutOrder = order, Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = THEME.panel, Text = text, Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, AutoButtonColor = false}, parent)
+		corner(b, 8)
+		make("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, b)
+		return b
+	end
+
+	local function paint(b, on)
+		if b then tween(b, 0.2, {BackgroundColor3 = on and THEME.accent or THEME.panel}) end
+	end
+
+	-- Status text is remembered per sub-tab
+	local statusText = {Walk = "Tap a style to walk like it. Tap again to reset.", Emotes = "Tap an emote to play it. Tap again to stop."}
+	local activeSub = "Walk"
+	local function setStatus(tab, text)
+		statusText[tab] = text
+		if activeSub == tab then statusLbl.Text = text end
+	end
+
+	local subBtns = {}
+	local function showSub(name)
+		activeSub = name
+		walkBox.Visible = (name == "Walk")
+		emoteBox.Visible = (name == "Emotes")
+		statusLbl.Text = statusText[name]
+		for n, b in pairs(subBtns) do paint(b, n == name) end
+	end
+	local function subButton(name, order, label)
+		local b = make("TextButton", {LayoutOrder = order, BackgroundColor3 = THEME.panel, Text = label, Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, subRow)
+		corner(b, 8)
+		subBtns[name] = b
+		b.MouseButton1Click:Connect(function() showSub(name) end)
+	end
+	subButton("Walk", 1, "Walk (" .. #WALKS .. ")")
+	subButton("Emotes", 2, "Emotes (" .. #emotes .. ")")
+
+	----------------------------------------------------------------
+	-- Animation helpers
+	----------------------------------------------------------------
+	-- Loads an animation on my character and waits until Roblox has really loaded it.
+	-- Returns the track, or nil if it can't be loaded (removed, blocked, or no character).
+	local function loadTrack(id)
+		local hum = getHum()
+		local animator = hum and (hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 2))
+		if not animator then return nil end
+		local anim = Instance.new("Animation")
+		anim.AnimationId = "rbxassetid://" .. id
+		local ok, track = pcall(function() return animator:LoadAnimation(anim) end)
+		if not ok or not track then return nil end
+		local t0 = os.clock()
+		while track.Length == 0 and os.clock() - t0 < 3 do task.wait(0.05) end
+		if track.Length == 0 then
+			pcall(function() track:Destroy() end)
+			return nil
+		end
+		return track
+	end
+
+	----------------------------------------------------------------
+	-- WALK TAB
+	----------------------------------------------------------------
+	local walkList = scrollList(walkBox, UDim2.new(1, 0, 1, 0), 1)
+	local walkBtns, walkSel, walkToken = {}, nil, 0
+	local origCache = setmetatable({}, {__mode = "k"}) -- Animate script -> its original walk/run ids
+	local manualConn, manualTrack
+
+	local function stopManual()
+		if manualConn then manualConn:Disconnect(); manualConn = nil end
+		if manualTrack then
+			local t = manualTrack
+			manualTrack = nil
+			pcall(function() t:Stop(0.2); t:Destroy() end)
+		end
+	end
+
+	-- Fallback for games with no standard Animate script: play the walk clip ourselves
+	local function startManual(entry)
+		stopManual()
+		local hum = getHum()
+		if not hum then return false end
+		local track = loadTrack(entry.walk)
+		if not track then return false end
+		track.Priority = Enum.AnimationPriority.Movement
+		track.Looped = true
+		manualTrack = track
+		manualConn = hum.Running:Connect(function(speed)
+			if speed > 0.75 then
+				if not track.IsPlaying then track:Play(0.2) end
+				track:AdjustSpeed(math.clamp(speed / 14.5, 0.3, 3))
+			else
+				track:Stop(0.2)
+			end
+		end)
+		return true
+	end
+
+	-- entry = nil resets to the game's original walk/run
+	local function setWalk(entry)
+		local char = player.Character
+		local animate = char and char:FindFirstChild("Animate")
+		local walkFolder = animate and animate:FindFirstChild("walk")
+		local runFolder = animate and animate:FindFirstChild("run")
+		local walkV = walkFolder and walkFolder:FindFirstChild("WalkAnim")
+		local runV = runFolder and runFolder:FindFirstChild("RunAnim")
+		stopManual()
+		if walkV then
+			local orig = origCache[animate]
+			if not orig then
+				orig = {walk = walkV.AnimationId, run = runV and runV.AnimationId}
+				origCache[animate] = orig
+			end
+			walkV.AnimationId = entry and ("rbxassetid://" .. entry.walk) or orig.walk
+			if runV then runV.AnimationId = entry and ("rbxassetid://" .. entry.run) or orig.run end
+			return true
+		elseif entry then
+			return startManual(entry)
+		end
+		return true
+	end
+
+	local function pickWalk(entry)
+		walkToken += 1
+		local my = walkToken
+		if walkSel == entry then
+			paint(walkBtns[entry], false)
+			walkSel = nil
+			setWalk(nil)
+			setStatus("Walk", "Walk style reset to default.")
+			return
+		end
+		setStatus("Walk", "Loading " .. entry.name .. "...")
+		task.spawn(function()
+			local test = loadTrack(entry.walk) -- make sure it loads before swapping
+			if my ~= walkToken then
+				if test then pcall(function() test:Destroy() end) end
+				return
+			end
+			if not test then
+				setStatus("Walk", "Couldn't load " .. entry.name .. " (blocked by Roblox or this game).")
+				return
+			end
+			pcall(function() test:Destroy() end)
+			paint(walkBtns[walkSel], false)
+			walkSel = entry
+			paint(walkBtns[entry], true)
+			if setWalk(entry) then
+				setStatus("Walk", "Walk style: " .. entry.name .. " - tap again to reset.")
+			else
+				setStatus("Walk", "Couldn't apply " .. entry.name .. " to your character.")
+			end
+		end)
+	end
+
+	for i, w in ipairs(WALKS) do
+		local b = listButton(walkList, i, w.name)
+		walkBtns[w] = b
+		b.MouseButton1Click:Connect(function() pickWalk(w) end)
+	end
+
+	----------------------------------------------------------------
+	-- EMOTES TAB
+	----------------------------------------------------------------
+	local emoteBtns, currentEmote, emoteTrack, emoteToken = {}, nil, nil, 0
+	local loopEmotes, stopOnMove = true, false
+
+	-- Compact on/off buttons
+	local opts = make("Frame", {LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1}, emoteBox)
+	make("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 1, 0), CellPadding = UDim2.new(0, 8, 0, 0), SortOrder = Enum.SortOrder.LayoutOrder}, opts)
+	local function opt(order, label, default, cb)
+		local on = default
+		local b = make("TextButton", {LayoutOrder = order, BackgroundColor3 = on and THEME.accent or THEME.panel, Text = label .. (on and ": ON" or ": OFF"), Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.text, AutoButtonColor = false}, opts)
+		corner(b, 8)
+		b.MouseButton1Click:Connect(function()
+			on = not on
+			b.Text = label .. (on and ": ON" or ": OFF")
+			tween(b, 0.2, {BackgroundColor3 = on and THEME.accent or THEME.panel})
+			cb(on)
+		end)
+	end
+	opt(1, "Loop", true, function(v)
+		loopEmotes = v
+		if emoteTrack then emoteTrack.Looped = v end
+	end)
+	opt(2, "Stop on move", false, function(v) stopOnMove = v end)
+
+	local search = make("TextBox", {LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.panel, Text = "", PlaceholderText = "Search emotes...", PlaceholderColor3 = Color3.fromRGB(150, 100, 100), TextColor3 = THEME.text, Font = Enum.Font.Gotham, TextSize = 14, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left}, emoteBox)
+	corner(search, 8)
+	make("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, search)
+
+	local emoteList = scrollList(emoteBox, UDim2.new(1, 0, 1, -78), 3) -- 32 + 34 + 2 gaps of 6
+
+	local function stopEmote()
+		emoteToken += 1
+		local tr = emoteTrack
+		emoteTrack = nil
+		if tr then
+			pcall(function() tr:Stop(0.15) end)
+			task.delay(0.4, function() pcall(function() tr:Destroy() end) end)
+		end
+		if currentEmote then
+			paint(emoteBtns[currentEmote], false)
+			currentEmote = nil
+		end
+	end
+
+	local function playEmote(e)
+		if currentEmote == e then
+			stopEmote()
+			setStatus("Emotes", "Stopped " .. e.name .. ".")
+			return
+		end
+		stopEmote()
+		local my = emoteToken
+		currentEmote = e
+		paint(emoteBtns[e], true)
+		setStatus("Emotes", "Loading " .. e.name .. "...")
+		task.spawn(function()
+			local tr = loadTrack(e.id)
+			if my ~= emoteToken then
+				if tr then pcall(function() tr:Destroy() end) end
+				return
+			end
+			if not tr then
+				currentEmote = nil
+				paint(emoteBtns[e], false)
+				setStatus("Emotes", "Couldn't load " .. e.name .. " (blocked by Roblox or this game).")
+				return
+			end
+			tr.Priority = Enum.AnimationPriority.Action
+			tr.Looped = loopEmotes
+			tr:Play(0.2)
+			emoteTrack = tr
+			setStatus("Emotes", "Playing " .. e.name .. " - tap again to stop.")
+			tr.Stopped:Connect(function()
+				if emoteTrack == tr and my == emoteToken then
+					stopEmote()
+					setStatus("Emotes", "Finished " .. e.name .. ".")
+				end
+			end)
+		end)
+	end
+
+	for i, e in ipairs(emotes) do
+		local b = listButton(emoteList, i, e.name)
+		emoteBtns[e] = b
+		b.MouseButton1Click:Connect(function() playEmote(e) end)
+	end
+
+	search:GetPropertyChangedSignal("Text"):Connect(function()
+		local q = search.Text:lower():match("^%s*(.-)%s*$")
+		for e, b in pairs(emoteBtns) do
+			b.Visible = (q == "") or (e.name:lower():find(q, 1, true) ~= nil)
+		end
+		emoteList.CanvasPosition = Vector2.zero
+	end)
+
+	conns.emoteMove = RunService.Heartbeat:Connect(function()
+		if stopOnMove and emoteTrack then
+			local h = getHum()
+			if h and h.MoveDirection.Magnitude > 0.1 then
+				stopEmote()
+				setStatus("Emotes", "Stopped (you moved).")
+			end
+		end
+	end)
+
+	-- Respawn: the emote is gone, and the walk style needs re-applying to the new Animate script
+	conns.animRespawn = player.CharacterAdded:Connect(function(char)
+		stopEmote()
+		if walkSel then
+			task.spawn(function()
+				char:WaitForChild("Animate", 5)
+				task.wait(0.6)
+				if walkSel and player.Character == char then setWalk(walkSel) end
+			end)
+		end
+	end)
+
+	showSub("Walk")
+end
+
+-- Section: Admin (owner only) - add / remove people who can use the hub
+if isOwner then
+do
+	local adm = newPage("Admin")
+	section(adm, "Allowed users (owner only)")
+	local status = make("TextLabel", {Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = THEME.panel, Text = "Type a Roblox username to let them use the hub.", Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text, TextTruncate = Enum.TextTruncate.AtEnd}, adm)
+	corner(status, 8)
+	local function say(t) status.Text = t end
+
+	local nameBox = make("TextBox", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "", PlaceholderText = "Roblox username", PlaceholderColor3 = Color3.fromRGB(150, 100, 100), TextColor3 = THEME.text, Font = Enum.Font.Gotham, TextSize = 14, ClearTextOnFocus = false}, adm)
+	corner(nameBox, 8)
+	local addBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.accent, Text = "Add User", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false}, adm)
+	corner(addBtn, 8)
+	local copyBtn = make("TextButton", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, Text = "Copy list (to host online)", Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = THEME.text, AutoButtonColor = false}, adm)
+	corner(copyBtn, 8)
+
+	section(adm, "Currently allowed")
+	local list = make("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1}, adm)
+	make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+
+	local function rebuild()
+		for _, c in ipairs(list:GetChildren()) do
+			if not c:IsA("UIListLayout") then c:Destroy() end
+		end
+		if #allowedList == 0 then
+			make("TextLabel", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Text = "No one added yet - only you can use the hub.", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = Color3.fromRGB(205, 130, 130)}, list)
+			return
+		end
+		for i, u in ipairs(allowedList) do
+			local row = make("Frame", {LayoutOrder = i, Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = THEME.panel, BorderSizePixel = 0}, list)
+			corner(row, 8)
+			make("TextLabel", {Size = UDim2.new(1, -92, 1, 0), Position = UDim2.new(0, 12, 0, 0), BackgroundTransparency = 1, Text = u.name .. "  (" .. u.id .. ")", Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, row)
+			local rm = make("TextButton", {Size = UDim2.new(0, 72, 0, 26), Position = UDim2.new(1, -80, 0.5, -13), BackgroundColor3 = Color3.fromRGB(130, 10, 22), Text = "Remove", Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false}, row)
+			corner(rm, 6)
+			rm.MouseButton1Click:Connect(function()
+				for n, v in ipairs(allowedList) do
+					if v.id == u.id then table.remove(allowedList, n) break end
+				end
+				saveAllowed(); rebuild(); say("Removed " .. u.name .. ".")
+			end)
+		end
+	end
+	rebuild()
+
+	addBtn.MouseButton1Click:Connect(function()
+		local n = nameBox.Text:match("^%s*(.-)%s*$")
+		if #n < 3 or not n:match("^[%w_]+$") then say("Enter a valid Roblox username."); return end
+		if n:lower() == OWNER:lower() then say("That's you - the owner always has access."); return end
+		say("Looking up " .. n .. "...")
+		task.spawn(function()
+			local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(n) end)
+			if not ok or not id then say("Couldn't find that Roblox user."); return end
+			if allowedHas(id) then say(n .. " is already allowed."); return end
+			table.insert(allowedList, {name = n, id = id})
+			saveAllowed(); nameBox.Text = ""; rebuild(); say("Added " .. n .. ".")
+		end)
+	end)
+
+	copyBtn.MouseButton1Click:Connect(function()
+		local ok = pcall(function() setclipboard(HttpService:JSONEncode(allowedList)) end)
+		say(ok and "List copied. Host it and put the raw link in ALLOW_URL." or "Your executor can't copy to the clipboard.")
+	end)
+end
+end
+
+-- Select first tab
+do
+	currentPage = pages.Movement
+	pages.Movement.Visible = true
+	tabButtons.Movement.BackgroundColor3 = THEME.accent
+end
+
+-- Dragging disabled (window is full screen)
+if false then
+	local dragging, startPos, startInput
+	topbar.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging, startPos, startInput = true, window.Position, i.Position
+		end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - startInput
+			window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+	UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+	end)
+end
+
+----------------------------------------------------------------------
+-- OPEN / CLOSE BUTTON
+----------------------------------------------------------------------
+local toggleBtn = make("TextButton", {
+	Size = UDim2.new(0, 0, 0, 0), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -40, 1, -40), ZIndex = 50,
+	BackgroundColor3 = THEME.accent, Text = "😈", Font = Enum.Font.GothamBold, TextSize = 24, TextColor3 = Color3.new(1, 1, 1),
+	AutoButtonColor = false, Visible = false,
+}, gui)
+corner(toggleBtn, 22)
+make("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 1.5, Transparency = 0.6}, toggleBtn)
+
+local isOpen = false
+local function setOpen(open)
+	isOpen = open
+	if open then
+		sfx("open")
+		window.Visible = true
+		tween(window, 0.4, {Size = FULL}, Enum.EasingStyle.Back)
+		tween(toggleBtn, 0.3, {Rotation = 360})
+	else
+		sfx("close")
+		local tw = tween(window, 0.25, {Size = UDim2.new(0, 0, 0, 0)}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+		tween(toggleBtn, 0.3, {Rotation = 0})
+		tw.Completed:Connect(function() if not isOpen then window.Visible = false end end)
+	end
+end
+toggleBtn.MouseButton1Click:Connect(function() setOpen(not isOpen) end)
+closeBtn.MouseButton1Click:Connect(function() setOpen(false) end)
+toggleBtn.MouseEnter:Connect(function() tween(toggleBtn, 0.15, {Size = UDim2.new(0, 50, 0, 50)}) end)
+toggleBtn.MouseLeave:Connect(function() tween(toggleBtn, 0.15, {Size = UDim2.new(0, 44, 0, 44)}) end)
+
+----------------------------------------------------------------------
+-- FINISH LOADING -> SHOW HUB
+----------------------------------------------------------------------
+task.delay(5.2, function()
+	sfx("ready")
+	local fade = tween(loading, 0.6, {GroupTransparency = 1})
+	fade.Completed:Wait()
+	loading:Destroy()
+	toggleBtn.Visible = true
+	tween(toggleBtn, 0.4, {Size = UDim2.new(0, 44, 0, 44)}, Enum.EasingStyle.Back)
+	setOpen(true)
+end)
 
